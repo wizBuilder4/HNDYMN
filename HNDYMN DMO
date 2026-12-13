@@ -1,0 +1,565 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { Mail, MessageCircle, Phone } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+
+import { CONTACT_CONFIRMED, site } from "@/config/site";
+import { HOURS } from "@/data/hours";
+import { SERVICES } from "@/data/services";
+import { hoursSummary, isOpenNow } from "@/lib/hours";
+import {
+  submitQuote,
+  validateQuote,
+  type QuoteData,
+  type QuoteErrors,
+  type QuoteResult,
+} from "@/lib/quote";
+
+const TITLE = `${site.name} | Handyman in ${site.area}`;
+const DESCRIPTION = `Handyman services in ${site.area} for repairs, assembly, mounting, painting, decorating, fencing and tiling. Tell me about your job today.`;
+const TIMING_OPTIONS = ["As soon as possible", "This week", "Flexible"];
+const EMPTY_FORM: QuoteData = {
+  name: "",
+  phone: "",
+  service: "",
+  details: "",
+  location: "",
+  timing: "",
+  consent: false,
+};
+
+const container = "mx-auto w-full max-w-[1120px] px-5 sm:px-6";
+const sectionPadding = "py-12 md:py-[72px]";
+const card = "rounded-[10px] border border-border bg-card shadow-[var(--shadow-card)]";
+const buttonBase =
+  "inline-flex min-h-12 items-center justify-center gap-2 rounded-[10px] px-6 text-base font-semibold transition";
+const buttonGold = `${buttonBase} btn-gold`;
+const buttonOutline = `${buttonBase} border border-gold text-gold hover:bg-gold/10`;
+const fieldStyle =
+  "mt-2 w-full rounded-[10px] border border-input bg-background px-4 text-base text-foreground placeholder:text-muted-foreground focus:border-gold";
+
+const telHref = site.phone ? `tel:${site.phone.replace(/[^\d+]/g, "")}` : "";
+const whatsappHref = site.whatsappNumber
+  ? `https://wa.me/${site.whatsappNumber}?text=${encodeURIComponent("Hi, I'd like a quote.")}`
+  : "";
+const mailHref = site.email ? `mailto:${site.email}` : "";
+
+function jsonLd() {
+  const data: Record<string, unknown> = {
+    "@context": "https://schema.org",
+    "@type": "HomeAndConstructionBusiness",
+  };
+  if (site.name) data["name"] = site.name;
+  if (site.phone) data["telephone"] = site.phone;
+  if (site.area) data["areaServed"] = site.area;
+  const open = HOURS.filter((hours) => hours.opens && hours.closes);
+  if (open.length) {
+    data["openingHoursSpecification"] = open.map((hours) => ({
+      "@type": "OpeningHoursSpecification",
+      dayOfWeek: hours.schemaDay,
+      opens: hours.opens,
+      closes: hours.closes,
+    }));
+  }
+  return JSON.stringify(data);
+}
+
+export const Route = createFileRoute("/")({
+  head: () => ({
+    meta: [
+      { title: TITLE },
+      { name: "description", content: DESCRIPTION },
+      ...(CONTACT_CONFIRMED ? [] : [{ name: "robots", content: "noindex, nofollow" }]),
+      { property: "og:title", content: TITLE },
+      { property: "og:description", content: DESCRIPTION },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
+    ],
+    scripts: [{ type: "application/ld+json", children: jsonLd() }],
+  }),
+  component: Index,
+});
+
+function useReveal() {
+  useEffect(() => {
+    if (!("IntersectionObserver" in window)) return;
+    document.documentElement.setAttribute("data-reveal", "");
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            entry.target.classList.add("is-visible");
+            observer.unobserve(entry.target);
+          }
+        });
+      },
+      { threshold: 0.1 },
+    );
+    document.querySelectorAll(".reveal").forEach((element) => observer.observe(element));
+    return () => observer.disconnect();
+  }, []);
+}
+
+function FieldError({ id, message }: { id: string; message: string | undefined }) {
+  if (!message) return null;
+  return (
+    <p id={id} className="mt-2 text-sm text-foreground" role="alert">
+      {message}
+    </p>
+  );
+}
+
+function Index() {
+  useReveal();
+  const [now, setNow] = useState<Date | null>(null);
+  const [form, setForm] = useState<QuoteData>(EMPTY_FORM);
+  const [errors, setErrors] = useState<QuoteErrors>({});
+  const [result, setResult] = useState<QuoteResult | null>(null);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle");
+  const [contactInView, setContactInView] = useState(false);
+  const contactRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    setNow(new Date());
+    const timer = setInterval(() => setNow(new Date()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    const element = contactRef.current;
+    if (!element || !("IntersectionObserver" in window)) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      setContactInView(Boolean(entry?.isIntersecting));
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  const open = now ? isOpenNow(HOURS, now) : null;
+  const summary = hoursSummary(HOURS);
+
+  function updateField<K extends keyof QuoteData>(field: K, value: QuoteData[K]) {
+    setForm((current) => ({ ...current, [field]: value }));
+    if (errors[field]) {
+      setErrors((current) => {
+        const next = { ...current };
+        delete next[field];
+        return next;
+      });
+    }
+  }
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const nextErrors = validateQuote(form);
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) return;
+    setResult(submitQuote(form));
+    setCopyState("idle");
+  }
+
+  function resetForm() {
+    setForm(EMPTY_FORM);
+    setErrors({});
+    setResult(null);
+    setCopyState("idle");
+  }
+
+  async function copyMessage() {
+    if (!result) return;
+    try {
+      await navigator.clipboard.writeText(result.message);
+      setCopyState("copied");
+    } catch {
+      setCopyState("error");
+    }
+  }
+
+  return (
+    <>
+      <header className="sticky top-0 z-30 border-b border-border bg-background">
+        <div
+          className={`${container} grid min-h-20 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 py-3`}
+        >
+          <a
+            href="#top"
+            className="min-w-0 truncate font-display text-xl font-semibold text-foreground"
+          >
+            {site.name}
+          </a>
+          <div className="flex shrink-0 items-center gap-2 sm:gap-5">
+            <nav aria-label="Main" className="hidden items-center gap-1 text-base sm:flex">
+              <a
+                href="#services"
+                className="rounded-md px-3 py-2 text-muted-foreground hover:text-foreground"
+              >
+                Services
+              </a>
+              <a
+                href="#contact"
+                className="rounded-md px-3 py-2 text-muted-foreground hover:text-foreground"
+              >
+                Contact
+              </a>
+            </nav>
+            <a
+              href="#contact"
+              className={`${buttonGold} min-h-11 px-4 text-sm sm:px-5 sm:text-base`}
+            >
+              Get in touch
+            </a>
+          </div>
+        </div>
+      </header>
+
+      <main id="top">
+        <section className={`${container} ${sectionPadding} text-center`}>
+          <div className="reveal mx-auto max-w-4xl">
+            <h1 className="text-4xl font-semibold leading-tight sm:text-6xl">
+              <span className="text-gold-gradient">Handyman</span> Services in {site.area}.
+            </h1>
+            <p className="mx-auto mt-6 max-w-2xl text-lg text-muted-foreground sm:text-xl">
+              Repairs, fitting and home improvements. Tell me about your job and I'll come back to
+              you.
+            </p>
+            <div className="mx-auto mt-8 flex max-w-md flex-col justify-center gap-3 sm:max-w-none sm:flex-row">
+              <a href="#contact" className={`${buttonGold} sm:min-w-44`}>
+                Get in touch
+              </a>
+              {telHref && (
+                <a href={telHref} className={`${buttonOutline} sm:min-w-44`}>
+                  <Phone className="h-5 w-5" aria-hidden="true" />
+                  Call now
+                </a>
+              )}
+            </div>
+          </div>
+        </section>
+
+        <section
+          id="services"
+          aria-labelledby="services-heading"
+          className={`${container} ${sectionPadding}`}
+        >
+          <h2
+            id="services-heading"
+            className="reveal text-center text-3xl font-semibold sm:text-4xl"
+          >
+            What I can help with
+          </h2>
+          <ul className="mt-10 grid grid-cols-1 gap-4 min-[420px]:grid-cols-2 lg:grid-cols-4">
+            {SERVICES.map(({ name, icon: Icon }) => (
+              <li
+                key={name}
+                className={`reveal ${card} flex min-h-36 flex-col items-center justify-center gap-4 px-4 py-7 text-center`}
+              >
+                <Icon className="h-8 w-8 text-gold" strokeWidth={1.5} aria-hidden="true" />
+                <span className="text-base font-medium leading-snug">{name}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="reveal mt-8 text-center text-lg text-muted-foreground">
+            Not on the list? Just ask.
+          </p>
+        </section>
+
+        <section
+          ref={contactRef}
+          id="contact"
+          aria-labelledby="contact-heading"
+          className={`${container} ${sectionPadding}`}
+        >
+          <h2
+            id="contact-heading"
+            className="reveal text-center text-3xl font-semibold sm:text-4xl"
+          >
+            Get in touch
+          </h2>
+          <p className="reveal mt-4 text-center text-lg text-muted-foreground">
+            Tell me about your job and I'll come back to you.
+          </p>
+
+          <div className="reveal mx-auto mt-8 max-w-[720px]">
+            {result ? (
+              <div
+                className={`${card} p-6 sm:p-8`}
+                role="status"
+                aria-labelledby="request-ready-heading"
+              >
+                <h3 id="request-ready-heading" className="text-center text-3xl font-semibold">
+                  Request ready
+                </h3>
+                <p className="mt-4 text-center text-base text-muted-foreground">
+                  In this demo nothing is stored. With real contact details this opens WhatsApp so
+                  the request reaches the handyman.
+                </p>
+                {result.destination === "demo" && (
+                  <div className="mt-6">
+                    <label htmlFor="request-message" className="text-base font-medium">
+                      Your message
+                    </label>
+                    <textarea
+                      id="request-message"
+                      value={result.message}
+                      readOnly
+                      rows={8}
+                      className={`${fieldStyle} min-h-48 resize-y py-3 font-mono text-sm`}
+                    />
+                    <button
+                      type="button"
+                      onClick={copyMessage}
+                      className={`${buttonOutline} mt-4 w-full`}
+                    >
+                      {copyState === "copied" ? "Copied" : "Copy message"}
+                    </button>
+                    {copyState === "error" && (
+                      <p className="mt-2 text-sm text-foreground" role="alert">
+                        Copy failed. Select the message above and copy it.
+                      </p>
+                    )}
+                  </div>
+                )}
+                <button type="button" onClick={resetForm} className={`${buttonGold} mt-6 w-full`}>
+                  Send another request
+                </button>
+              </div>
+            ) : (
+              <div className={`${card} p-6 sm:p-8`}>
+                <form onSubmit={handleSubmit} noValidate>
+                  <div>
+                    <label htmlFor="name" className="text-base font-medium">
+                      Name
+                    </label>
+                    <input
+                      id="name"
+                      name="name"
+                      type="text"
+                      autoComplete="name"
+                      required
+                      value={form.name}
+                      onChange={(event) => updateField("name", event.target.value)}
+                      aria-invalid={Boolean(errors.name)}
+                      aria-describedby={errors.name ? "name-error" : undefined}
+                      className={`${fieldStyle} h-12`}
+                    />
+                    <FieldError id="name-error" message={errors.name} />
+                  </div>
+
+                  <div className="mt-5">
+                    <label htmlFor="phone" className="text-base font-medium">
+                      Phone number
+                    </label>
+                    <input
+                      id="phone"
+                      name="phone"
+                      type="tel"
+                      inputMode="tel"
+                      autoComplete="tel"
+                      required
+                      value={form.phone}
+                      onChange={(event) => updateField("phone", event.target.value)}
+                      aria-invalid={Boolean(errors.phone)}
+                      aria-describedby={errors.phone ? "phone-error" : undefined}
+                      className={`${fieldStyle} h-12`}
+                    />
+                    <FieldError id="phone-error" message={errors.phone} />
+                  </div>
+
+                  <div className="mt-5">
+                    <label htmlFor="service" className="text-base font-medium">
+                      What do you need?
+                    </label>
+                    <select
+                      id="service"
+                      name="service"
+                      required
+                      value={form.service}
+                      onChange={(event) => updateField("service", event.target.value)}
+                      aria-invalid={Boolean(errors.service)}
+                      aria-describedby={errors.service ? "service-error" : undefined}
+                      className={`${fieldStyle} h-12`}
+                    >
+                      <option value="" disabled>
+                        Choose a service
+                      </option>
+                      {SERVICES.map(({ name }) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                      <option value="Something else">Something else</option>
+                    </select>
+                    <FieldError id="service-error" message={errors.service} />
+                  </div>
+
+                  <div className="mt-5">
+                    <label htmlFor="details" className="text-base font-medium">
+                      Job details
+                    </label>
+                    <textarea
+                      id="details"
+                      name="details"
+                      required
+                      minLength={10}
+                      rows={4}
+                      placeholder="e.g. Mount a 55 inch TV on a plasterboard wall"
+                      value={form.details}
+                      onChange={(event) => updateField("details", event.target.value)}
+                      aria-invalid={Boolean(errors.details)}
+                      aria-describedby={errors.details ? "details-error" : undefined}
+                      className={`${fieldStyle} min-h-32 resize-y py-3`}
+                    />
+                    <FieldError id="details-error" message={errors.details} />
+                  </div>
+
+                  <div className="mt-5">
+                    <label htmlFor="location" className="text-base font-medium">
+                      Postcode or town
+                    </label>
+                    <input
+                      id="location"
+                      name="location"
+                      type="text"
+                      autoComplete="postal-code"
+                      required
+                      value={form.location}
+                      onChange={(event) => updateField("location", event.target.value)}
+                      aria-invalid={Boolean(errors.location)}
+                      aria-describedby={errors.location ? "location-error" : undefined}
+                      className={`${fieldStyle} h-12`}
+                    />
+                    <FieldError id="location-error" message={errors.location} />
+                  </div>
+
+                  <fieldset className="mt-5">
+                    <legend className="text-base font-medium">When do you need it?</legend>
+                    <div
+                      className="mt-3 flex flex-wrap gap-2"
+                      aria-describedby={errors.timing ? "timing-error" : undefined}
+                    >
+                      {TIMING_OPTIONS.map((option) => (
+                        <button
+                          key={option}
+                          type="button"
+                          aria-pressed={form.timing === option}
+                          onClick={() => updateField("timing", option)}
+                          className={`min-h-12 rounded-[10px] border px-4 text-base font-medium transition ${
+                            form.timing === option
+                              ? "border-gold bg-gold/10 text-foreground"
+                              : "border-border text-muted-foreground hover:border-gold hover:text-foreground"
+                          }`}
+                        >
+                          {option}
+                        </button>
+                      ))}
+                    </div>
+                    <FieldError id="timing-error" message={errors.timing} />
+                  </fieldset>
+
+                  <div className="mt-6">
+                    <label
+                      htmlFor="consent"
+                      className="flex items-start gap-3 text-base leading-relaxed"
+                    >
+                      <input
+                        id="consent"
+                        name="consent"
+                        type="checkbox"
+                        required
+                        checked={form.consent}
+                        onChange={(event) => updateField("consent", event.target.checked)}
+                        aria-invalid={Boolean(errors.consent)}
+                        aria-describedby={errors.consent ? "consent-error" : undefined}
+                        className="mt-1 h-5 w-5 shrink-0 accent-gold"
+                      />
+                      <span>I agree that my details are used to reply to this request.</span>
+                    </label>
+                    <FieldError id="consent-error" message={errors.consent} />
+                  </div>
+
+                  <button type="submit" className={`${buttonGold} mt-7 w-full`}>
+                    Send request
+                  </button>
+                  <p className="mt-3 text-center text-sm text-muted-foreground">
+                    Photos of the job? Send them on WhatsApp after you submit.
+                  </p>
+                </form>
+              </div>
+            )}
+          </div>
+
+          {(telHref || whatsappHref || mailHref) && (
+            <div className="mx-auto mt-6 grid max-w-[720px] gap-3 sm:grid-cols-3">
+              {telHref && (
+                <a href={telHref} className={buttonOutline}>
+                  <Phone className="h-5 w-5" aria-hidden="true" />
+                  Call
+                </a>
+              )}
+              {whatsappHref && (
+                <a
+                  href={whatsappHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={buttonOutline}
+                >
+                  <MessageCircle className="h-5 w-5" aria-hidden="true" />
+                  WhatsApp
+                </a>
+              )}
+              {mailHref && (
+                <a href={mailHref} className={buttonOutline}>
+                  <Mail className="h-5 w-5" aria-hidden="true" />
+                  Email
+                </a>
+              )}
+            </div>
+          )}
+
+          {summary && (
+            <p className="mt-6 flex flex-wrap items-center justify-center gap-2 text-center text-sm text-muted-foreground">
+              <span>Hours: {summary}</span>
+              {open !== null && (
+                <span
+                  className={`rounded-full border px-2.5 py-0.5 text-xs font-medium ${open ? "border-gold text-gold" : "border-border"}`}
+                >
+                  {open ? "Open now" : "Closed now"}
+                </span>
+              )}
+            </p>
+          )}
+        </section>
+      </main>
+
+      <footer className="border-t border-border">
+        <div
+          className={`${container} space-y-2 pb-28 pt-12 text-center text-base text-muted-foreground md:pb-[72px] md:pt-[72px]`}
+        >
+          <p className="font-display text-lg text-foreground">{site.name}</p>
+          <p>{site.area}</p>
+          {site.phone && (
+            <p>
+              <a href={telHref} className="hover:text-gold">
+                {site.phone}
+              </a>
+            </p>
+          )}
+          {!CONTACT_CONFIRMED && (
+            <p className="pt-4 text-sm">Demo preview, details to be confirmed.</p>
+          )}
+        </div>
+      </footer>
+
+      <a
+        href="#contact"
+        data-testid="mobile-contact-button"
+        aria-hidden={contactInView}
+        tabIndex={contactInView ? -1 : 0}
+        className={`btn-gold fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 z-40 inline-flex min-h-14 items-center justify-center rounded-full px-5 text-base font-semibold shadow-[var(--shadow-card)] transition-opacity sm:hidden ${
+          contactInView ? "pointer-events-none opacity-0" : "opacity-100"
+        }`}
+      >
+        Get in touch
+      </a>
+    </>
+  );
+}
